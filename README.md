@@ -1,6 +1,13 @@
 # Fronius-Wächter
 
-Version 0.9.13 · LoxBerry ab 3.0 · PHP 7.4 bis 8.5 · noch auf keinem LoxBerry installiert
+Version 0.9.14 · LoxBerry ab 3.0 · PHP 7.4 bis 8.5 · noch auf keinem LoxBerry installiert
+
+## Neu in 0.9.14
+
+- **Neu – Zustand im Healthcheck des LoxBerry:** Das Plugin meldet dem LoxBerry selbst, ob es arbeitet. Geprüft wird, ob der Minutentakt läuft, ob die eingetragenen Datamanager antworten, ob ein Wechselrichter eine Störung meldet, ob im MQTT-Gateway V2 Haken fehlen (als Hinweis) und ob die Einstellungen lesbar sind. Zu sehen ist das in LoxBerry unter *Healthcheck*.
+- Fehlt in der `general.json` die Angabe, ob das MQTT-Gateway von selbst startet (LoxBerry 3.0), gilt es jetzt wie bei LoxBerry selbst als eingeschaltet. Bisher meldete das Plugin dort zu Unrecht, das Gateway sei aus.
+- Wird eine abgebrochene Aktualisierung wiederholt, etwa nach einem Stromausfall, kommen Einstellungen und Daten auf den Stand davor zurück.
+- Springt die Uhr des LoxBerry während einer Aktualisierung zurück, ruht der Hintergrundlauf trotzdem bis zu ihrem Ende. Bisher konnte er mitten in der Aktualisierung anlaufen.
 
 ## Neu in 0.9.13
 

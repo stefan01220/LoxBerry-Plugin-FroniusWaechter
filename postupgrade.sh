@@ -7,6 +7,11 @@
 # abgeraeumt. Der Stand (data/plugins/<ordner>/stand.json) uebersteht ein
 # Update NICHT: der erste Lauf danach ist ein erster Lauf und meldet nichts -
 # ausser mit dem Haken stand_retten (seit 0.9.7, ab Werk aus, siehe unten).
+# [upgrade_daten] Argumente des Installers festhalten und den Baustein laden; am Ende raeumt er den Stand
+# [upgrade_daten] fuer den Abbruchfall ab.
+UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
+[ -f "$(dirname "$0")/upgrade_daten.sh" ] && . "$(dirname "$0")/upgrade_daten.sh"
+
 ARGV3=$3
 ARGV5=$5
 PFOLDER="${ARGV3:-froniuswaechter}"
@@ -43,12 +48,13 @@ SN="$BASE/data/plugins/$PFOLDER.stand.json"
 SJ="$BASE/data/plugins/$PFOLDER/stand.json"
 if [ -f "$SN" ]; then
     if [ -d "$BASE/data/plugins/$PFOLDER" ] && [ ! -e "$SJ" ] && zs_hinlegen "$SN" "$SJ"; then
-        rm -f "$SN" 2>/dev/null
-        echo "<OK> postupgrade abgeschlossen. Der letzte Stand der Abrufe ist uebernommen (Haken stand_retten); die Einstellungen sind erhalten."
-        exit 0
+        FW_STAND="ist uebernommen (Haken stand_retten)"
+    else
+        echo "<WARNING> Der beiseitegelegte Stand der Abrufe liess sich nicht zurueckholen - er beginnt neu."
     fi
     rm -f "$SN" 2>/dev/null
-    echo "<WARNING> Der beiseitegelegte Stand der Abrufe liess sich nicht zurueckholen - er beginnt neu."
 fi
-echo "<OK> postupgrade abgeschlossen. Der letzte Stand der Abrufe beginnt neu; die Einstellungen sind erhalten."
+echo "<OK> postupgrade abgeschlossen. Der letzte Stand der Abrufe ${FW_STAND:-beginnt neu}; die Einstellungen sind erhalten."
+# [upgrade_daten] Alles ist zurueckgespielt: den Stand fuer den Abbruchfall abraeumen.
+if command -v upgrade_daten_fertig >/dev/null 2>&1; then upgrade_daten_fertig "$UPGD_ORDNER" "$UPGD_WURZEL"; fi
 exit 0

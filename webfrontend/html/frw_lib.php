@@ -42,6 +42,7 @@ require_once __DIR__ . '/schaubild.php';
    Konstante FRW_FASSUNG = '0.9.3' (User-Agent, stand.json, Schlusszeile des Selbsttests), seit 0.9.4 nicht nachgezogen.
    Findet keine Stufe eine Fassung, ist sie '' - nie eine geratene Nummer. */
 require_once __DIR__ . '/fassung.php';
+require_once __DIR__ . '/gesund.php';
 
 function frw_fassung()
 {
@@ -222,12 +223,13 @@ function frw_sprache()
     if ($l !== null) {
         return $l;
     }
-    $l = 'de';
-    $p = frw_paths();
-    $g = $p['lbhome'] !== '' ? frw_json_lesen($p['lbhome'] . '/config/system/general.json') : null;
-    if (is_array($g) && isset($g['Base']['Lang']) && $g['Base']['Lang'] === 'en') {
-        $l = 'en';
+    $s = (string) getenv('LBLANG');   // setzt der Healthcheck
+    if ($s === '') {
+        $p = frw_paths();
+        $g = $p['lbhome'] !== '' ? frw_json_lesen($p['lbhome'] . '/config/system/general.json') : null;
+        $s = is_array($g) && isset($g['Base']['Lang']) ? $g['Base']['Lang'] : '';
     }
+    $l = $s === 'en' ? 'en' : 'de';
     return $l;
 }
 
@@ -639,7 +641,7 @@ function frw_upgrade_laeuft()
         return false;
     }
     $alter = time() - (int) $t;
-    return $alter >= 0 && $alter < FRW_MARKE_FRIST;
+    return $alter >= -300 && $alter < FRW_MARKE_FRIST;
 }
 
 function frw_token_erzeugen()
@@ -1765,8 +1767,7 @@ function frw_mqtt_gateway()
     }
     $aus['gefunden'] = 1;
     $aus['fassung'] = isset($m['Gatewayversion']) && is_numeric($m['Gatewayversion']) ? (int) $m['Gatewayversion'] : 0;
-    $aus['autostart'] = (isset($m['Gatewayautostart'])
-        && in_array((string) $m['Gatewayautostart'], array('1', 'true'), true)) ? 1 : 0;
+    $aus['autostart'] = gesund_autostart(isset($m['Gatewayautostart']) ? $m['Gatewayautostart'] : null) ? 1 : 0;
     $port = isset($m['Udpinport']) ? (int) $m['Udpinport'] : 0;
     if ($port > 0 && $port <= 65535) {
         $aus['udpport'] = $port;
@@ -2509,6 +2510,12 @@ function frw_alter($dm, $jetzt = null)
     return $a < 0 ? 0 : $a;
 }
 
+/** So alt duerfen die Werte eines Datamanagers sein (Antwortzeile, Healthcheck): drei Takte. */
+function frw_ok_grenze(array $c)
+{
+    return 3 * max(FRW_TAKT_MIN, (int) $c['takt_s']);
+}
+
 /**
  * Antwortzeile fuer Datamanager $n aus dem Stand:
  * FRW<n>;OK=..;ALTER=..;ZAEHLER=..;<Felder>
@@ -2531,7 +2538,7 @@ function frw_zeile($n, array $stand, array $c, $jetzt = null)
     }
     $dm = $stand['dm'][$n];
     $alter = frw_alter($dm, $jetzt);
-    $grenze = 3 * max(FRW_TAKT_MIN, (int) $c['takt_s']);
+    $grenze = frw_ok_grenze($c);
     $ok = !empty($dm['ok']) && $alter >= 0 && $alter <= $grenze;
     $teile = array($kopf, 'OK=' . ($ok ? 1 : 0), 'ALTER=' . $alter,
                    'ZAEHLER=' . (isset($stand['zaehler']) ? (int) $stand['zaehler'] : -1));
@@ -2562,7 +2569,7 @@ function frw_json_kurz(array $stand, array $c, $jetzt = null)
         return array(503, (string) json_encode($aus, JSON_UNESCAPED_SLASHES));
     }
     $zahl = function ($v) { return (is_int($v) || (is_float($v) && is_finite($v))) ? $v : null; };
-    $grenze = 3 * max(FRW_TAKT_MIN, (int) $c['takt_s']);
+    $grenze = frw_ok_grenze($c);
     $alle = true;
     foreach ($dms as $n => $dm) {
         if (!is_array($dm) || preg_match('/^[1-9]$/', (string) $n) !== 1) {
@@ -3355,4 +3362,62 @@ function frw_meld_form_html($cfg = null)
     $o[] = '<div class="sm-knopfreihe"><button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="meld_test" value="1">'
          . $e(meld_t('K_TEST', $k)) . '</button></div>';
     return implode("\n", $o) . "\n";
+}
+
+/* ---------------- Healthcheck ---------------- */
+
+/** Fakten fuer den Healthcheck; Rueckgabe siehe Kopf von gesund.php. */
+function frw_gesund_lage()
+{
+    $c = frw_config(false);
+    $liste = $c === null ? array() : frw_dm_liste($c);
+    $an = $liste && !empty($c['dienst_ein']);
+    $b = array();
+    $jung = -1;
+    if (!$liste) {
+        $b[] = gesund_b_einrichten(frw_t('GESUND.KEIN_DM'));
+    } elseif (!$an) {
+        $b[] = gesund_b_aus();
+    }
+    if ($an) {
+        $stand = frw_stand_lesen();
+        $frist = frw_ok_grenze($c) + 60;   // der Cron ruft jede Minute
+        $lauf = gesund_b_alter('LAUF', isset($stand['ts']) ? max(0, time() - (int) $stand['ts']) : -1, $frist);
+        $b[] = $lauf;
+        $stumm = array();
+        $seit = -1;
+        foreach (array_keys($liste) as $n) {
+            $dm = isset($stand['dm'][$n]) && is_array($stand['dm'][$n]) ? $stand['dm'][$n] : array();
+            $a = frw_alter($dm);
+            if ($a >= 0 && ($jung < 0 || $a < $jung)) { $jung = $a; }
+            $folge = isset($dm['ausfall_folge']) ? (int) $dm['ausfall_folge'] : 0;
+            $seit = max($seit, $folge * (int) $c['takt_s']);
+            if ($folge >= FRW_AUSFALL_MELDEN) { $stumm[] = sprintf(frw_t('EINST.L_DM'), $n); }
+            foreach (!empty($dm['ok']) && isset($dm['wr']) && is_array($dm['wr']) ? $dm['wr'] : array() as $id => $w) {
+                if (!empty($w['stoerung'])) {
+                    $b[] = array(4, sprintf(frw_t('GESUND.STOERUNG'), $n, $id, isset($w['status']) ? $w['status'] : '-', isset($w['fehler']) ? $w['fehler'] : '-'));
+                }
+            }
+        }
+        if (isset($stand['ts']) && $lauf === null) {
+            $alt = gesund_b_alter('ABRUF', $jung, $frist, null, $jung < 0 ? $seit : -1);
+            $b[] = $alt;
+            if ($alt === null) { $b[] = gesund_b_stumm($stumm); }
+        }
+    }
+    return array('bereit' => (bool) $an, 'befunde' => $b, 'gut' => gesund_gut('ABRUF', $jung),
+        'mqtt' => empty($c['mqtt_ein']) ? '' : 'udp', 'haken' => empty($c['mqtt_ein']) ? null : frw_v2_haken_soll($c, frw_stand_lesen()));
+}
+
+/** Die Themen der empfohlenen Bausteine, je Geraet und nur, soweit schon gesendet: Nur die lassen sich im Gateway anhaken. */
+function frw_v2_haken_soll(array $c, array $stand)
+{
+    $pf = frw_mqtt_praefix($c);
+    $themen = array('status/ts');
+    foreach (isset($stand['letzte']) && is_array($stand['letzte']) ? array_keys($stand['letzte']) : array() as $t) {
+        if (in_array(frw_thema_feld($t), array('wr.stoerung', 'sp.soc_streuung'), true)) { $themen[] = (string) $t; }
+    }
+    $aus = array();
+    foreach ($themen as $t) { $aus[] = array('thema' => $pf . '/' . $t, 'name' => frw_gateway_name($pf, $t), 'noncached' => false); }
+    return $aus;
 }
