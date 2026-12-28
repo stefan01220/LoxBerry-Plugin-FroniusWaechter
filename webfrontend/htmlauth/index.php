@@ -214,7 +214,7 @@ if ($frw_post && isset($_POST['speichern'])) {
     $frw_mangel = array();
     $frw_x2_falsch = array();     // X-2 (0.9.7)
     foreach (array('dienst_ein', 'gruppe_wr', 'gruppe_energie', 'gruppe_speicher', 'meldung_stoerung',
-                   'meldung_ausfall', 'meldung_speicher', 'eb_anzeigen', 'json_ein', 'stand_retten') as $frw_s) {
+                   'meldung_ausfall', 'meldung_speicher', 'eb_anzeigen', 'json_ein') as $frw_s) {
         $frw_neu[$frw_s] = empty($_POST[$frw_s]) ? 0 : 1;
     }
     foreach (array('takt_s', 'timeout_s', 'schwelle_soc_streuung', 'schwelle_zellen_mv',
@@ -705,10 +705,6 @@ if (!$frw_dms) {
 	<label><?= frw_e(frw_t('EINST.L_TIMEOUT')) ?></label>
 	<input data-role="none" type="number" name="timeout_s" min="<?= (int) FRW_TIMEOUT_MIN ?>" max="<?= (int) FRW_TIMEOUT_MAX ?>" value="<?= frw_e(frw_x2_wert('einstellungen', 'timeout_s', (int) $frw_cfg['timeout_s'])) ?>"<?= frw_x2_mark('einstellungen', 'timeout_s') ?>>
 	<p class="sm-hilfe"><?= frw_e(sprintf(frw_t('EINST.H_TIMEOUT'), FRW_TIMEOUT_VORGABE, FRW_PAUSE_S)) ?></p>
-</div>
-<div class="sm-feld">
-	<label><input data-role="none" type="checkbox" name="stand_retten" value="1"<?= frw_x2_haken('einstellungen', 'stand_retten', !empty($frw_cfg['stand_retten'])) ?><?= frw_x2_mark('einstellungen', 'stand_retten') ?>><?= frw_e(frw_t('EINST.L_STAND_RETTEN')) ?></label>
-	<p class="sm-hilfe"><?= frw_e(frw_t('EINST.H_STAND_RETTEN')) ?></p>
 </div>
 
 <h2><?= frw_e(frw_t('EINST.H_DM')) ?></h2>

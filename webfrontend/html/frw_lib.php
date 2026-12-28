@@ -161,7 +161,6 @@ function frw_vorgaben()
         'ansage_regeln'    => ansage_regeln_vorgaben(),   // Nachtruhe, Sperre, Tafel, HomePod
         'ansage_token_herkunft' => array(),               // Vermerk des Moduls, nie aus einer Sicherung
         'json_ein'         => 0,   // 0.9.7 (E3): kompakte Abfrage aktion=json
-        'stand_retten'     => 0,   // 0.9.7 (F11): Stand ueber ein Update behalten
         'schaubild'        => schaubild_vorgaben(),
     );
 }
@@ -170,7 +169,7 @@ function frw_vorgaben()
 function frw_schalter_schluessel()
 {
     return array('dienst_ein', 'gruppe_wr', 'gruppe_energie', 'gruppe_speicher', 'meldung_stoerung',
-                 'meldung_ausfall', 'meldung_speicher', 'mqtt_ein', 'eb_anzeigen', 'ansage_stoerung', 'ansage_zellen', 'json_ein', 'stand_retten');
+                 'meldung_ausfall', 'meldung_speicher', 'mqtt_ein', 'eb_anzeigen', 'ansage_stoerung', 'ansage_zellen', 'json_ein');
 }
 
 /* ------------------------------------------------------------------
@@ -814,10 +813,10 @@ function frw_sicherung_beschreibung()
             return $e[1];
         });
     }
-    /* 0.9.7: stand_retten und json_ein gibt es erst seit 0.9.7; eine aeltere Sicherung kennt sie nicht. Der geltende
+    /* 0.9.7: json_ein gibt es erst seit 0.9.7; eine aeltere Sicherung kennt es nicht. Der geltende
        Wert bleibt und wird genannt ('fehlt' => 'behalten', Regeln/05) - ohne das wies das Modul jede Sicherung bis
        0.9.6 als unvollstaendig ab (gemessen mit dem Pruefstand, Zeilen "alt" 0.9.1/0.9.2, 21.11.2026). */
-    foreach (array('stand_retten', 'json_ein') as $k) {
+    foreach (array('json_ein') as $k) {
         if (isset($schluessel[$k])) {
             $schluessel[$k]['fehlt'] = 'behalten';
         }
@@ -1486,7 +1485,7 @@ function frw_dm_lesen($adresse, array $c, $alt, $jetzt, $holen = null, $warte = 
     }
     $fehlt = array();
     $wr = array();
-    if (!empty($c['gruppe_wr']) || !empty($c['meldung_stoerung'])) {
+    if (!empty($c['gruppe_wr']) || !empty($c['meldung_stoerung']) || frw_meld_will('stoerung', $c)) {
         $d = $schritt('info', '/solar_api/v1/GetInverterInfo.cgi');
         if ($d === null) {
             return $erg;
@@ -1531,8 +1530,49 @@ function frw_stand_datei()
 
 function frw_stand_lesen()
 {
-    $d = frw_json_lesen(frw_stand_datei());
+    $d = json_decode(meld_merker_lesen(frw_stand_datei()), true);
     return is_array($d) ? $d : array();
+}
+
+/** Der vorige Stand jedes Datamanagers unter der Nummer, die seine Adresse jetzt hat; eine neue Adresse beginnt ohne. */
+function frw_stand_zuordnen(array $s, array $liste)
+{
+    $dm = array();
+    foreach (isset($s['dm']) && is_array($s['dm']) ? $s['dm'] : array() as $d) {
+        foreach ($liste as $n => $adr) {
+            if (isset($d['adresse_hash']) && $d['adresse_hash'] === md5($adr)) { $dm[$n] = $d; }
+        }
+    }
+    return isset($s['dm']) ? array('dm' => $dm) + $s : $s;
+}
+
+/** Woran die Meldungen einen Datamanager wiedererkennen: seine Adresse. Die Nummer wandert, wenn sich die Reihenfolge aendert. */
+function frw_dm_kennung($n, array $dm)
+{
+    return isset($dm['adresse_hash']) ? 'a' . substr((string) $dm['adresse_hash'], 0, 8) : (int) $n;
+}
+
+/** Der ganze Stand geht ueber meld_merker_schreiben(): Frist, Zaehler und "schon gemeldet" gehoeren zusammen. */
+function frw_stand_schreiben(array $s)
+{
+    return meld_merker_schreiben(frw_stand_datei(), (string) json_encode($s, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 0600);
+}
+
+/** Dienst aus oder kein Datamanager eingetragen: still vergessen, was gemeldet war. Haelt es beim Einschalten an, wird es neu gemeldet. */
+function frw_stand_still()
+{
+    meld_merker_schreiben(frw_ansage_zustand_datei(), '');
+    $s = $alt = frw_stand_lesen();
+    if (!$s) {
+        return;
+    }
+    $s['gemeldet'] = array();
+    foreach (isset($s['dm']) && is_array($s['dm']) ? array_keys($s['dm']) : array() as $n) {
+        $s['dm'][$n]['ausfall_folge'] = $s['dm'][$n]['ausfall_gemeldet'] = 0;
+    }
+    if ($s !== $alt) {
+        frw_stand_schreiben($s);
+    }
 }
 
 function frw_jetzt_datei()
@@ -1566,7 +1606,7 @@ function frw_abruf_sperre()
     if (!is_dir($p['datadir'])) {
         @mkdir($p['datadir'], 0775, true);
     }
-    $fh = @fopen($p['datadir'] . '/abruf.lock', 'c');
+    $fh = @fopen(meld_ort($p['datadir'] . '/abruf.lock'), 'c');
     if ($fh === false) {
         return false;
     }
@@ -1825,70 +1865,100 @@ function frw_melden($text, $schwere)
         frw_log('Meldung nicht abgesetzt (notify_ext fehlt): ' . $text);
         return false;
     }
-    notify_ext(array('PACKAGE' => frw_paths()['plugin'], 'NAME' => 'Fronius-Waechter',
-                     'MESSAGE' => $text, 'SEVERITY' => (int) $schwere));
+    meld_glocke(array('PACKAGE' => frw_paths()['plugin'], 'NAME' => 'Fronius-Waechter',
+                      'MESSAGE' => $text, 'SEVERITY' => (int) $schwere), frw_paths()['datadir']);
     frw_log('Meldung abgesetzt: ' . $text);
     return true;
+}
+
+/** 'ausfall_gemeldet' aus dem alten Stand; ein Stand aus 0.9.14 und frueher kennt das Feld nicht. */
+function frw_ausfall_war($ad)
+{
+    if (!is_array($ad) || !empty($ad['ok'])) {
+        return 0;
+    }
+    return isset($ad['ausfall_gemeldet']) ? (int) $ad['ausfall_gemeldet']
+        : (isset($ad['ausfall_folge']) && (int) $ad['ausfall_folge'] >= FRW_AUSFALL_MELDEN ? 1 : 0);
+}
+
+/**
+ * Merker 'ausfall_gemeldet' eines Datamanagers im Stand: 0 nein, 1 gemeldet, 2 verschwiegen (Meldung ausgeschaltet; mit dem
+ * Einschalten wird daraus 1).
+ * Waehrend des Hochfahrens wird wie im Healthcheck (gesund_b_stumm()) nichts gemeldet, danach nachgeholt. $anlauf: fuer die Probe.
+ */
+function frw_ausfall_merker($ad, array $dm, array $c, $anlauf = null)
+{
+    if (!empty($dm['ok'])) {
+        return 0;
+    }
+    $war = frw_ausfall_war($ad);
+    if ($war === 0 && ((int) $dm['ausfall_folge'] < FRW_AUSFALL_MELDEN || ($anlauf === null ? meld_anlauf(0, GESUND_HOCHFAHREN) : $anlauf))) {
+        return 0;
+    }
+    return empty($c['meldung_ausfall']) ? 2 : 1;
 }
 
 /**
  * Welche Meldungen faellig sind - rein rechnend: vergleicht alten und neuen
  * Stand und liefert array(array(text, schwere), ...). Der erste Lauf
- * (kein alter Stand) meldet nichts.
+ * (kein alter Stand) meldet nichts. $liste: was jetzt gemeldet ist (Schluessel => 1; 2 = Benachrichtigung aus, aber
+ * auf dem Weg der Ansage gemeldet: beim Einschalten keine zweite Meldung und spaeter keine Entwarnung), im Stand unter 'gemeldet';
+ * ein Stand aus 0.9.14 und frueher kennt sie nicht, dort zaehlen seine Werte.
  */
-function frw_meldungen_ermitteln($alt, $neu, array $c)
+function frw_meldungen_ermitteln($alt, $neu, array $c, &$liste = null)
 {
     $m = array();
+    $liste = array();
     if (!is_array($alt) || !isset($alt['dm']) || !is_array($alt['dm'])) {
         return $m;
     }
+    $einer_da = (bool) array_filter($neu['dm'], function ($dm) { return !empty($dm['ok']); });
     foreach ($neu['dm'] as $n => $dm) {
         $ad = isset($alt['dm'][$n]) && is_array($alt['dm'][$n]) ? $alt['dm'][$n] : null;
         if ($ad === null) {
             continue;
         }
         if (!empty($c['meldung_ausfall'])) {
-            $vorher = isset($ad['ausfall_folge']) ? (int) $ad['ausfall_folge'] : 0;
-            $jetzt = isset($dm['ausfall_folge']) ? (int) $dm['ausfall_folge'] : 0;
-            if ($vorher < FRW_AUSFALL_MELDEN && $jetzt >= FRW_AUSFALL_MELDEN) {
-                $m[] = array(sprintf(frw_t('MELDUNG.AUSFALL'), $n, $jetzt), 3);
-            } elseif ($vorher >= FRW_AUSFALL_MELDEN && $jetzt === 0) {
+            $war = frw_ausfall_war($ad);
+            $ist = isset($dm['ausfall_gemeldet']) ? (int) $dm['ausfall_gemeldet'] : 0;
+            if ($war !== 1 && $ist === 1) {
+                $m[] = array(sprintf(frw_t('MELDUNG.AUSFALL'), $n, (int) $dm['ausfall_folge']), $einer_da ? 4 : 3);
+            } elseif ($war === 1 && !empty($dm['ok'])) {
                 $m[] = array(sprintf(frw_t('MELDUNG.WIEDER_DA'), $n), 6);
             }
         }
-        if (!empty($c['meldung_stoerung']) && !empty($dm['ok'])) {
-            foreach ($dm['wr'] as $id => $w) {
-                if (!isset($w['stoerung'])) {
-                    continue;
-                }
-                $war = isset($ad['wr'][$id]['stoerung']) ? (int) $ad['wr'][$id]['stoerung'] : 0;
-                if ($war === 0 && (int) $w['stoerung'] === 1) {
-                    $m[] = array(sprintf(frw_t('MELDUNG.STOERUNG'), $n, $id,
-                        isset($w['status']) ? $w['status'] : '-', isset($w['fehler']) ? $w['fehler'] : '-',
-                        frw_text_oder_code(frw_fehler_schluessel(isset($w['fehler']) ? $w['fehler'] : null),
-                            isset($w['fehler']) ? $w['fehler'] : '-')), 3);
-                } elseif ($war === 1 && (int) $w['stoerung'] === 0) {
-                    $m[] = array(sprintf(frw_t('MELDUNG.STOERUNG_WEG'), $n, $id), 6);
-                }
+        $k = frw_dm_kennung($n, $dm);
+        $lagen = array();     // Schluessel => array(liegt an|null, lag an, Meldung, Schwere, Entwarnung, eingeschaltet, Anlass der Ansage)
+        foreach ($dm['wr'] as $id => $w) {
+            $fehler = isset($w['fehler']) ? $w['fehler'] : null;
+            $lagen["stoerung:$k:$id"] = array(isset($w['stoerung']) ? (int) $w['stoerung'] === 1 : null, !empty($ad['wr'][$id]['stoerung']),
+                sprintf(frw_t('MELDUNG.STOERUNG'), $n, $id, isset($w['status']) ? $w['status'] : '-', $fehler === null ? '-' : $fehler,
+                    frw_text_oder_code(frw_fehler_schluessel($fehler), $fehler === null ? '-' : $fehler)), 3,
+                sprintf(frw_t('MELDUNG.STOERUNG_WEG'), $n, $id), !empty($c['meldung_stoerung']), 'stoerung');
+        }
+        foreach (array('soc_streuung' => array('schwelle_soc_streuung', 'STREUUNG', ''), 'u_diff_mv' => array('schwelle_zellen_mv', 'ZELLEN', 'zellen')) as $f => $x) {
+            $g = (int) $c[$x[0]];
+            foreach ($g > 0 ? $dm['sp'] : array() as $sid => $s) {
+                $lagen["$f:$k:$sid"] = array(isset($s[$f]) ? $s[$f] >= $g : null, isset($ad['sp'][$sid][$f]) && $ad['sp'][$sid][$f] >= $g,
+                    sprintf(frw_t('MELDUNG.' . $x[1]), $n, isset($s[$f]) ? $s[$f] : 0, $g), 4, '', !empty($c['meldung_speicher']), $x[2]);
             }
         }
-        if (!empty($c['meldung_speicher']) && !empty($dm['ok'])) {
-            foreach ($dm['sp'] as $sid => $s) {
-                $as = isset($ad['sp'][$sid]) ? $ad['sp'][$sid] : array();
-                if ((int) $c['schwelle_soc_streuung'] > 0 && isset($s['soc_streuung'])) {
-                    $g = (int) $c['schwelle_soc_streuung'];
-                    $war = isset($as['soc_streuung']) && $as['soc_streuung'] >= $g;
-                    if (!$war && $s['soc_streuung'] >= $g) {
-                        $m[] = array(sprintf(frw_t('MELDUNG.STREUUNG'), $n, $s['soc_streuung'], $g), 4);
-                    }
+        foreach ($lagen as $s => $x) {
+            $war = !isset($alt['gemeldet']) ? (int) $x[1] : (isset($alt['gemeldet'][$s]) ? (int) $alt['gemeldet'][$s] : 0);
+            $ist = empty($dm['ok']) || $x[0] === null ? $war > 0 : $x[0];
+            if (!$x[5]) {
+                if ($ist && $x[6] !== '' && frw_meld_will($x[6], $c)) {
+                    $liste[$s] = 2;
                 }
-                if ((int) $c['schwelle_zellen_mv'] > 0 && isset($s['u_diff_mv'])) {
-                    $g = (int) $c['schwelle_zellen_mv'];
-                    $war = isset($as['u_diff_mv']) && $as['u_diff_mv'] >= $g;
-                    if (!$war && $s['u_diff_mv'] >= $g) {
-                        $m[] = array(sprintf(frw_t('MELDUNG.ZELLEN'), $n, $s['u_diff_mv'], $g), 4);
-                    }
-                }
+                continue;
+            }
+            if ($ist) {
+                $liste[$s] = $war ?: 1;
+            }
+            if ($ist && !$war) {
+                $m[] = array($x[2], $x[3]);
+            } elseif ($war === 1 && !$ist && $x[4] !== '') {
+                $m[] = array($x[4], 6);
             }
         }
     }
@@ -1911,12 +1981,10 @@ function frw_takt($holen = null, $warte = null, $sender = null, $jetzt = null)
     if ($c === null) {
         return array('ende' => 'nicht_eingerichtet');
     }
-    if (empty($c['dienst_ein'])) {
-        return array('ende' => 'aus');
-    }
     $liste = frw_dm_liste($c);
-    if (!$liste) {
-        return array('ende' => 'ohne_adresse');
+    if (empty($c['dienst_ein']) || !$liste) {
+        frw_stand_still();
+        return array('ende' => empty($c['dienst_ein']) ? 'aus' : 'ohne_adresse');
     }
     if ($jetzt === null) {
         $jetzt = time();
@@ -1924,7 +1992,7 @@ function frw_takt($holen = null, $warte = null, $sender = null, $jetzt = null)
     if (!is_dir($p['datadir'])) {
         @mkdir($p['datadir'], 0775, true);
     }
-    $takt_sperre = @fopen($p['datadir'] . '/takt.lock', 'c');
+    $takt_sperre = @fopen(meld_ort($p['datadir'] . '/takt.lock'), 'c');
     if ($takt_sperre === false) {
         return array('ende' => 'sperre_fehlt');
     }
@@ -1932,7 +2000,7 @@ function frw_takt($holen = null, $warte = null, $sender = null, $jetzt = null)
         fclose($takt_sperre);
         return array('ende' => 'besetzt');
     }
-    $alt = frw_stand_lesen();
+    $alt = frw_stand_zuordnen(frw_stand_lesen(), $liste);
     $vorher = isset($alt['ts']) ? (int) $alt['ts'] : 0;
     $jetzt_datei = frw_jetzt_datei();
     $sofort = $jetzt_datei !== '' && is_file($jetzt_datei);
@@ -1957,13 +2025,15 @@ function frw_takt($holen = null, $warte = null, $sender = null, $jetzt = null)
     $alle_ok = true;
     foreach ($liste as $n => $adr) {
         $ad = (isset($alt['dm'][$n]) && is_array($alt['dm'][$n])) ? $alt['dm'][$n] : null;
-        /* Adresse geaendert: die zwischengespeicherte Geraeteliste gilt nicht. */
-        if ($ad !== null && (!isset($ad['adresse_hash']) || $ad['adresse_hash'] !== md5($adr))) {
-            $ad = null;
-        }
         $e = frw_dm_lesen($adr, $c, $ad, $jetzt, $holen, $warte);
         $e['adresse_hash'] = md5($adr);
-        $e['ausfall_folge'] = $e['ok'] ? 0 : (($ad !== null && isset($ad['ausfall_folge'])) ? (int) $ad['ausfall_folge'] + 1 : 1);
+        $folge = ($ad !== null && isset($ad['ausfall_folge'])) ? (int) $ad['ausfall_folge'] : 0;
+        /* Nach einer Pause (LoxBerry aus, Aktualisierung, Dienst aus) zaehlt ein noch nicht bestaetigter Ausfall von vorn. */
+        if ($folge < FRW_AUSFALL_MELDEN && ($jetzt < $vorher || $jetzt - $vorher > max(600, frw_ok_grenze($c)))) {
+            $folge = 0;
+        }
+        $e['ausfall_folge'] = $e['ok'] ? 0 : $folge + 1;
+        $e['ausfall_gemeldet'] = frw_ausfall_merker($ad, $e, $c);
         if (!$e['ok'] && $ad !== null) {
             /* Bei Ausfall bleiben die letzten Werte im Stand, gekennzeichnet
                durch ok=0 und ihre Zeit - gesendet wird nur das Signal. */
@@ -2029,14 +2099,14 @@ function frw_takt($holen = null, $warte = null, $sender = null, $jetzt = null)
     $neu['mqtt_zeilen'] = count($zeilen);
     $neu['mqtt_gesendet'] = $gesendet;
 
-    $meld = frw_meldungen_ermitteln($alt, $neu, $c);
+    $meld = frw_meldungen_ermitteln($alt, $neu, $c, $neu['gemeldet']);
     if ($sender === null) {
         foreach ($meld as $mm) {
             frw_melden($mm[0], $mm[1]);
         }
     }
     $neu['meldungen'] = count($meld);
-    frw_json_schreiben(frw_stand_datei(), $neu);
+    frw_stand_schreiben($neu);
     foreach ($neu['dm'] as $n => $dm) {
         $vorher_folge = isset($alt['dm'][$n]['ausfall_folge']) ? (int) $alt['dm'][$n]['ausfall_folge'] : 0;
         if (!$dm['ok'] && ($dm['ausfall_folge'] === 1 || $dm['ausfall_folge'] % 12 === 0)) {
@@ -2048,7 +2118,7 @@ function frw_takt($holen = null, $warte = null, $sender = null, $jetzt = null)
     }
     /* 0.9.7 (E1): Sprachansagen - nur der Eintritt, gesprochen vom abgekoppelten Sender (im Selbsttest und in der
        Probe mit $sender nur hingelegt). */
-    $ansagen = frw_ansage_lauf($neu, $c, $sender === null, $jetzt);
+    $ansagen = frw_ansage_lauf($neu, $c, $sender === null, $jetzt, isset($alt['gemeldet']) && is_array($alt['gemeldet']) ? $alt['gemeldet'] : array());
     flock($takt_sperre, LOCK_UN);
     fclose($takt_sperre);
     return array('ende' => 'gelaufen', 'stand' => $neu, 'zeilen' => $zeilen, 'meldungen' => $meld, 'ansagen' => $ansagen);
@@ -2170,8 +2240,8 @@ function frw_mqtt_leeren($sender = null, $runden = 3, $pause_us = 1000000)
  * Zustand (data/plugins/<ordner>/ansage_zustand.json, 0600, ohne Text) und legt nur den EINTRITT in
  * ansage_warte.json; ein abgekoppelter Sender (php -r, eigene Sperre) spricht nach den Regeln des Moduls (Nachtruhe,
  * Sperre je Schluessel, Schalter haus/ansage/ruhe). Jeder Eintritt wird genau einmal angesagt, das Ende nicht; ein
- * unvollstaendiger Abruf ist keine neue Aussage (der Zustand bleibt). Laesst sich der Zustand nicht schreiben, wird
- * nicht angesagt. Text und Token stehen nie im Protokoll. Anlaesse ab Werk aus (ansage_stoerung, ansage_zellen).
+ * unvollstaendiger Abruf ist keine neue Aussage (der Zustand bleibt). Laesst sich der Zustand oder die Warteliste nicht
+ * schreiben, versucht es der naechste Lauf. Text und Token stehen nie im Protokoll. Anlaesse ab Werk aus (ansage_stoerung, ansage_zellen).
  */
 if (!defined('FRW_ANSAGE_HOECHSTALTER')) {
     define('FRW_ANSAGE_HOECHSTALTER', 600);   // ein aufgestauter Anlass (Update, Hang) wird nicht mehr angesagt
@@ -2245,55 +2315,55 @@ function frw_ansage_x2_felder()
 /**
  * Die Anlaesse eines Laufs, rein rechnend (selbsttestbar). $alt: gemerkter Zustand (Schluessel => 0/1), $stand: der
  * neue Stand, $c: Konfiguration. Rueckgabe array(neuer Zustand, Eintraege fuer ansage_regel_sprechen()). Schluessel
- * stoerung:<dm>:<wr> und zellen:<dm>:<sp>; ein Haken aus laesst seine Schluessel fallen (wer ihn einschaltet, hoert
- * einen anhaltenden Zustand einmal).
+ * stoerung:<dm>:<wr> und zellen:<dm>:<sp>, <dm> nach frw_dm_kennung(); ein Haken aus laesst seine Schluessel fallen (wer ihn einschaltet, hoert
+ * einen anhaltenden Zustand einmal), ausser er ist als LoxBerry-Benachrichtigung schon gemeldet.
+ * $nachholen(Schluessel, Stand): frw_meld_nachholen(), im Selbsttest ohne.
  */
-function frw_ansage_eintraege(array $alt, array $stand, array $c)
+function frw_ansage_eintraege(array $alt, array $stand, array $c, $nachholen = null)
 {
     $neu = array();
     $l = array();
-    $dms = (isset($stand['dm']) && is_array($stand['dm'])) ? $stand['dm'] : array();
     $schwelle = (int) $c['schwelle_zellen_mv'];
-    foreach ($dms as $n => $dm) {
+    foreach (isset($stand['dm']) && is_array($stand['dm']) ? $stand['dm'] : array() as $n => $dm) {
         if (!is_array($dm)) {
             continue;
         }
-        $gilt = !empty($dm['ok']);
-        if (frw_meld_will('stoerung', $c) && isset($dm['wr']) && is_array($dm['wr'])) {     // 0.9.10: Ansage oder Meldung
+        $k = frw_dm_kennung($n, $dm);
+        $lagen = array();     // Schluessel => array(liegt an, Satz) oder null = keine Aussage
+        if (frw_meld_will('stoerung', $c) && isset($dm['wr']) && is_array($dm['wr'])) {
             foreach ($dm['wr'] as $id => $w) {
-                $s = 'stoerung:' . (int) $n . ':' . (int) $id;
-                $war = !empty($alt[$s]);
-                if (!$gilt || !is_array($w) || !isset($w['stoerung'])) {
-                    if (array_key_exists($s, $alt)) {
-                        $neu[$s] = $war ? 1 : 0;
-                    }
-                    continue;
-                }
-                $ist = (int) $w['stoerung'] === 1;
-                $neu[$s] = $ist ? 1 : 0;
-                if ($ist && !$war) {
-                    $l[] = array('schluessel' => $s, 'text' => sprintf(frw_t('DURCHSAGE.STOERUNG'), (int) $n, (int) $id,
-                        isset($w['status']) ? (string) $w['status'] : '-', isset($w['fehler']) ? (string) $w['fehler'] : '-'));
-                }
+                $lagen['stoerung:' . $k . ':' . (int) $id] = isset($w['stoerung']) ? array((int) $w['stoerung'] === 1, sprintf(frw_t('DURCHSAGE.STOERUNG'),
+                    (int) $n, (int) $id, isset($w['status']) ? (string) $w['status'] : '-', isset($w['fehler']) ? (string) $w['fehler'] : '-')) : null;
             }
         }
-        if (frw_meld_will('zellen', $c) && $schwelle > 0 && isset($dm['sp']) && is_array($dm['sp'])) {     // 0.9.10: Ansage oder Meldung
+        if (frw_meld_will('zellen', $c) && $schwelle > 0 && isset($dm['sp']) && is_array($dm['sp'])) {
             foreach ($dm['sp'] as $sid => $sp) {
-                $s = 'zellen:' . (int) $n . ':' . (int) $sid;
-                $war = !empty($alt[$s]);
-                if (!$gilt || !is_array($sp) || !isset($sp['u_diff_mv'])) {
-                    if (array_key_exists($s, $alt)) {
-                        $neu[$s] = $war ? 1 : 0;
-                    }
-                    continue;
-                }
-                $ist = (int) $sp['u_diff_mv'] >= $schwelle;
-                $neu[$s] = $ist ? 1 : 0;
-                if ($ist && !$war) {
-                    $l[] = array('schluessel' => $s, 'text' => sprintf(frw_t('DURCHSAGE.ZELLEN'), (int) $n, (int) $sid,
-                        (int) $sp['u_diff_mv'], $schwelle));
-                }
+                $lagen['zellen:' . $k . ':' . (int) $sid] = isset($sp['u_diff_mv']) ? array((int) $sp['u_diff_mv'] >= $schwelle,
+                    sprintf(frw_t('DURCHSAGE.ZELLEN'), (int) $n, (int) $sid, (int) $sp['u_diff_mv'], $schwelle)) : null;
             }
+        }
+        foreach ($lagen as $s => $x) {
+            $war = !empty($alt[$s]);
+            if (empty($dm['ok']) || $x === null) {
+                if (isset($alt[$s])) {
+                    $neu[$s] = $war ? 1 : 0;
+                }
+                continue;
+            }
+            $neu[$s] = $x[0] ? 1 : 0;
+            $weg = $nachholen === null ? '' : call_user_func($nachholen, $s, $x[0] ? ($war ? 1 : 2) : 0);
+            if ($x[0] && (!$war || $weg !== '')) {
+                $l[] = array('schluessel' => $s, 'text' => $x[1]) + ($weg === '' ? array() : array('weg' => $weg));
+            }
+        }
+    }
+    foreach ($nachholen === null ? array() : array_keys(array_diff_key($alt, $neu)) as $s) {
+        call_user_func($nachholen, $s, 0);
+    }
+    foreach (isset($stand['gemeldet']) && is_array($stand['gemeldet']) ? array_keys($stand['gemeldet']) : array() as $s) {
+        $s = str_replace('u_diff_mv:', 'zellen:', $s);
+        if (preg_match('/^(stoerung|zellen):/', $s, $t) && !frw_meld_will($t[1], $c)) {
+            $neu[$s] = 1;
         }
     }
     return array($neu, $l);
@@ -2303,33 +2373,15 @@ function frw_ansage_eintraege(array $alt, array $stand, array $c)
 function frw_ansage_warte($fn)
 {
     $d = frw_paths()['datadir'];
-    if ($d === '') {
-        return null;
-    }
-    if (!is_dir($d)) {
-        @mkdir($d, 0775, true);
-    }
-    $f = $d . '/ansage_warte.json';
-    $umask_alt = umask(0077);
-    $h = @fopen($f, 'c+');
-    umask($umask_alt);
-    if ($h === false) {
-        return null;
-    }
-    if (!flock($h, LOCK_EX)) {
-        fclose($h);
-        return null;
-    }
+    if ($d === '') { return null; }
+    if (!is_dir($d)) { @mkdir($d, 0775, true); }
+    $h = meld_auf($d . '/ansage_warte.json');
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    $ok = meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
-    return $erg;
+    return $ok || !$neu ? $erg : null;     // der Merker der Stoerung haengt daran
 }
 
 /**
@@ -2342,12 +2394,14 @@ function frw_ansage_legen(array $l, $jetzt = null, $starten = true)
         return 'nichts';
     }
     $jetzt = $jetzt === null ? time() : (int) $jetzt;
-    frw_ansage_warte(function ($alt) use ($l, $jetzt) {
+    if (frw_ansage_warte(function ($alt) use ($l, $jetzt) {
         foreach ($l as $e) {
             $alt[] = $e + array('zeit' => $jetzt);
         }
-        return array(array_slice($alt, -50), null);
-    });
+        return array(array_slice($alt, -50), true);
+    }) !== true) {
+        return 'nicht_gelegt';
+    }
     if (!$starten) {
         return 'gelegt';
     }
@@ -2409,33 +2463,61 @@ function frw_ansage_lage_html($c = null)
     return implode("\n", $o) . "\n";
 }
 
+/** Merker der Ansagen und Meldungen an SignalBot: Schluessel => 0/1. */
+function frw_ansage_zustand_datei()
+{
+    return frw_paths()['datadir'] . '/ansage_zustand.json';
+}
+
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function frw_meld_nachholen($s, $stand, $jetzt)
+{
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = frw_paths()['datadir'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = frw_config(false);
+        $a = (string) strtok($s, '|:');
+        return array('block' => frw_meld_block($c), 'm' => frw_meld_block($c)['sperre_min'], 'a' => frw_ansage_regeln($c)['sperre_min'], 'ordner' => $d,
+            'ansage' => frw_ansage_anlass_sprache($a, $c));
+    });
+}
+
 /**
  * Die Ansagen eines Laufs (aus frw_takt(), nach dem Schreiben des Stands). Ist die Ausgabe aus oder kein Anlass
- * eingeschaltet, wird nichts gemerkt und ein alter Zustand entfernt. Rueckgabe: Zahl der hingelegten Anlaesse.
+ * eingeschaltet, wird nichts gemerkt und ein alter Zustand entfernt; mit dem Einschalten zaehlt dann $gemeldet: was als
+ * LoxBerry-Benachrichtigung schon vor diesem Lauf gemeldet war. Rueckgabe: Zahl der hingelegten Anlaesse.
  */
-function frw_ansage_lauf(array $stand, array $c, $starten = true, $jetzt = null)
+function frw_ansage_lauf(array $stand, array $c, $starten = true, $jetzt = null, array $gemeldet = array())
 {
     $p = frw_paths();
     if ($p['datadir'] === '' || !is_dir($p['datadir'])) {
         return 0;
     }
-    $datei = $p['datadir'] . '/ansage_zustand.json';
+    $datei = frw_ansage_zustand_datei();
     if ((!frw_ansage_an($c) || (empty($c['ansage_stoerung']) && empty($c['ansage_zellen']))) && !frw_meld_aktiv($c)) {     // 0.9.10: auch fuer die Meldung an SignalBot
-        if (is_file($datei)) {
-            @unlink($datei);
-        }
+        meld_merker_schreiben($datei, '');
         return 0;
     }
-    $alt = frw_json_lesen($datei);
-    list($neu, $l) = frw_ansage_eintraege(is_array($alt) ? $alt : array(), $stand, $c);
-    if ($neu !== (is_array($alt) ? $alt : null) && !frw_json_schreiben($datei, $neu)) {
+    $jetzt = $jetzt === null ? time() : (int) $jetzt;
+    $roh = meld_merker_lesen($datei);
+    $alt = json_decode($roh === '' ? str_replace('u_diff_mv:', 'zellen:', (string) json_encode($gemeldet)) : $roh, true);
+    $alt = is_array($alt) ? $alt : array();
+    foreach ($alt as $s => $x) {     // unter der Nummer: Stand einer frueheren Fassung
+        if (preg_match('/^(\w+):(\d{1,2}):(\d+)\z/', $s, $t) && isset($stand['dm'][$t[2]]['adresse_hash'])) {
+            unset($alt[$s]);
+            $alt[$t[1] . ':' . frw_dm_kennung($t[2], $stand['dm'][$t[2]]) . ':' . $t[3]] = $x;
+        }
+    }
+    list($neu, $l) = frw_ansage_eintraege($alt, $stand, $c, function ($s, $st) use ($jetzt) { return frw_meld_nachholen($s, $st, $jetzt); });
+    $js = (string) json_encode($neu);
+    if ($js !== $roh && meld_merker_schreiben($datei, $js, 0600) === '') {
         frw_log('Ansage: der Zustand liess sich nicht schreiben (' . basename($datei) . ') - ohne ihn wird nicht angesagt.');
         return 0;
     }
-    if (!$l) {
+    if ($l && frw_ansage_legen($l, $jetzt, $starten) === 'nicht_gelegt') {
+        meld_merker_schreiben($datei, $roh === '' ? '[]' : $roh, 0600);
         return 0;
     }
-    frw_ansage_legen($l, $jetzt, $starten);
     return count($l);
 }
 
@@ -2443,7 +2525,7 @@ function frw_ansage_lauf(array $stand, array $c, $starten = true, $jetzt = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln des Moduls. "aus" und "kein Ziel"
  * hinterlassen keine Zeile; ein gescheitertes Ziel eine je Aenderung. Rueckgabe: Kurzform fuer Probe und Protokoll.
  */
-function frw_ansage_senden($jetzt = null)
+function frw_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = frw_paths()['datadir'];
     if ($d === '') {
@@ -2452,7 +2534,7 @@ function frw_ansage_senden($jetzt = null)
     if (!is_dir($d)) {
         @mkdir($d, 0775, true);
     }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) {
         return 'laeuft';
     }
@@ -2466,6 +2548,7 @@ function frw_ansage_senden($jetzt = null)
             $frisch[] = $e;
         }
     }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         frw_ansage_token_pflegen();
         $c = frw_config(false);
@@ -2480,12 +2563,14 @@ function frw_ansage_senden($jetzt = null)
                 frw_log('Ansage: ' . ansage_regel_kurz($a));
             }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             frw_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && frw_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { frw_ansage_senden($jetzt, $noch - 1); }
     return $erg;
 }
 
@@ -3148,11 +3233,25 @@ function frw_selbsttest()
     $cm['meldung_stoerung'] = 1;
     $pruef(count(frw_meldungen_ermitteln($alt, $neu, $cm)) === 1, 'Meldung Stoerung eingeschaltet: genau eine Meldung beim Wechsel');
     $pruef(!frw_meldungen_ermitteln(array(), $neu, $cm), 'Erster Lauf ohne alten Stand: keine Meldung');
+    $cm = $c;
+    $cm['meldung_ausfall'] = 1;
+    $weg = function ($folge, $merker) { return array('ok' => 0, 'ausfall_folge' => $folge, 'ausfall_gemeldet' => $merker, 'wr' => array(), 'sp' => array()); };
+    $da = array('ok' => 1, 'ausfall_folge' => 0, 'ausfall_gemeldet' => 0, 'wr' => array(), 'sp' => array());
+    $pruef(frw_ausfall_merker($weg(2, 0), $weg(3, 0), $cm, true) === 0 && frw_ausfall_merker($weg(3, 0), $weg(4, 0), $cm, false) === 1
+        && frw_ausfall_merker($weg(2, 0), $weg(3, 0), $c, false) === 2 && frw_ausfall_merker($weg(9, 1), $da, $cm, false) === 0
+        && frw_ausfall_merker($weg(4, 2), $weg(5, 0), $cm, false) === 1 && frw_ausfall_merker($weg(4, 1), $weg(5, 0), $c, false) === 2,
+        'Ausfall: waehrend des Hochfahrens zurueckgehalten, danach nachgeholt, ausgeschaltet verschwiegen, eingeschaltet gemeldet');
+    $pruef(count(frw_meldungen_ermitteln(array('dm' => array(1 => $weg(3, 0))), array('dm' => array(1 => $weg(4, 1))), $cm)) === 1
+        && !frw_meldungen_ermitteln(array('dm' => array(1 => $weg(4, 1))), array('dm' => array(1 => $weg(5, 1))), $cm)
+        && count(frw_meldungen_ermitteln(array('dm' => array(1 => $weg(5, 1))), array('dm' => array(1 => $da)), $cm)) === 1
+        && !frw_meldungen_ermitteln(array('dm' => array(1 => $weg(3, 0))), array('dm' => array(1 => $da)), $cm),
+        'Ausfall: genau eine Meldung, "antwortet wieder" nur nach einer gesendeten');
 
     /* 0.9.7 (E1): Ansageanlaesse - jeder Eintritt genau einmal, ab Werk aus, ohne vollstaendigen Abruf keine Aussage. */
     $ca = $c;
     $ca['ansage_stoerung'] = 1;
     $ca['ansage_zellen'] = 1;
+    $ca['meldung'] = array('ein' => 1, 'haken' => array('stoerung' => 1, 'zellen' => 1), 'sperre_min' => 60);
     $ca['schwelle_zellen_mv'] = 100;
     $sa = array('dm' => array(1 => array('ok' => 1, 'wr' => array(1 => array('status' => 10, 'fehler' => 0, 'stoerung' => 1)),
                                          'sp' => array(1 => array('u_diff_mv' => 150)))));
@@ -3273,7 +3372,8 @@ function frw_meld_haken_vorgabe()
 function frw_ansage_anlass_sprache($a, $cfg = null)
 {
     if ($cfg === null) { $cfg = frw_config(false); }
-    return in_array((string) $a, array('stoerung', 'zellen'), true) && is_array($cfg) && !empty($cfg['ansage_' . $a]);
+    return in_array((string) $a, array('stoerung', 'zellen'), true) && is_array($cfg) && !empty($cfg['ansage_' . $a])
+        && ansage_hoerbar(frw_tts($cfg), frw_ansage_regeln($cfg), frw_ansage_k());
 }
 
 /** Der wirksame Block 'meldung' fuer den Betrieb (ungueltig gespeichert gilt als aus und wird im Formular genannt). */

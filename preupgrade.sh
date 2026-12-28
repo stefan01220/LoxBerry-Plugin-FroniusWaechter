@@ -111,23 +111,6 @@ case "$?" in
     echo "<WARNING> Der Inhalt von $CF liess sich nicht pruefen (fehlt php?). Die Zweitschrift bleibt unveraendert: $BK"
     ;;
 esac
-# 0.9.7 (fremder Pruefer F11): den letzten Stand der Abrufe neben den Datenordner legen - nur mit dem Haken "Stand der
-# Abrufe ueber ein Update behalten" (stand_retten, ab Werk aus). Der Installer raeumt data/plugins/<ordner>/ beim
-# Update ab; ohne den Stand ist der erste Lauf danach ein erster Lauf, und eine Stoerung, die waehrend des Updates
-# beginnt, wird nie gemeldet (frw_meldungen_ermitteln() meldet nur Wechsel). postupgrade.sh holt ihn zurueck. Ein
-# liegengebliebener Stand eines abgebrochenen Updates wird vorher entfernt - er gehoert zu keinem Lauf mehr.
-SN="$BASE/data/plugins/$PFOLDER.stand.json"
-SJ="$BASE/data/plugins/$PFOLDER/stand.json"
-rm -f "$SN" 2>/dev/null
-if [ -f "$SJ" ] && php -r '$d = json_decode((string) @file_get_contents($argv[1]), true);
-        exit((is_array($d) && isset($d["stand_retten"]) && in_array($d["stand_retten"], array(1, "1", true), true)) ? 0 : 1);' -- "$CF" 2>/dev/null; then
-    if zs_hinlegen "$SJ" "$SN"; then
-        echo "<OK> Stand der Abrufe fuer das Update beiseitegelegt: $SN"
-    else
-        rm -f "$SN" 2>/dev/null
-        echo "<WARNING> Der Stand der Abrufe liess sich nicht beiseitelegen - nach dem Update beginnt er neu."
-    fi
-fi
 echo "<OK> preupgrade abgeschlossen."
 # [upgrade_daten] Gemeinsamer Baustein (Werkzeuge/gemeinsam/upgrade_daten.sh): den ganzen Datenordner
 # [upgrade_daten] neben den Ordner sichern; misslingt das, bricht die Aktualisierung mit Rueckgabe 2 ab.

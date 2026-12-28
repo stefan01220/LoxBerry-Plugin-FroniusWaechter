@@ -1,6 +1,22 @@
 # Fronius-Wächter
 
-Version 0.9.14 · LoxBerry ab 3.0 · PHP 7.4 bis 8.5 · noch auf keinem LoxBerry installiert
+Version 0.9.15 · LoxBerry ab 3.0 · PHP 7.4 bis 8.5 · noch auf keinem LoxBerry installiert
+
+## Neu in 0.9.15
+
+- **Behoben – Fehlalarm nach einem Stromausfall:** War der LoxBerry schneller wieder da als der Datamanager, meldete das Plugin nach wenigen Minuten einen Ausfall und kurz danach „antwortet wieder“. In den ersten zehn Minuten nach dem Start wartet es jetzt, wie der Healthcheck; dauert der Ausfall dann noch an, kommt die Meldung.
+- **Behoben – „antwortet wieder“ ohne vorherige Meldung:** Die Entwarnung kommt nur noch, wenn der Ausfall auch gemeldet wurde.
+- **Behoben – Ausfall nach einer Pause:** Misslungene Läufe von vor einem Neustart, einem Update oder dem Ausschalten des Dienstes zählen nicht mehr mit. Bisher konnte danach ein einziger misslungener Lauf für die Meldung reichen.
+- Antwortet nur einer von mehreren Datamanagern nicht, ist die Meldung jetzt wie im Healthcheck eine Warnung und kein Fehler.
+- **Ansagen und SignalBot:** Steht dieselbe Meldung mehrfach in der Warteliste, geht sie nur einmal hinaus. Was während einer laufenden Ansage dazukommt, geht gleich danach hinaus und bleibt nicht liegen. Tritt dieselbe Störung kurz nach ihrem Ende wieder ein und hält an, kommt die zweite Meldung, sobald die eingestellte Sperre („Dieselbe Meldung frühestens wieder nach“) vorbei ist; bisher blieb sie aus. Wird eine Meldung eingeschaltet, während die Störung schon besteht, kommt sie nach der üblichen Wartezeit einmal; bisher blieb sie aus. Ist sie auf einem anderen Weg schon gemeldet, kommt sie nicht noch einmal. Ist der MQTT-Broker gerade nicht erreichbar, geht die Meldung an SignalBot hinaus, sobald er wieder da ist; bisher ging sie verloren.
+- **Volle oder gesperrte Speicherkarte:** War die Speicherkarte nur noch lesbar, stand der Hintergrundlauf still: keine Abfrage, keine Meldung. Jetzt läuft er weiter, und der Healthcheck nennt den Datenordner als Grund.
+- **Behoben – Dienst ausgeschaltet und wieder eingeschaltet:** Mit dem Ausschalten des Dienstes oder dem Austragen des letzten Datamanagers vergisst das Plugin, was es gemeldet hat. Hält die Störung beim Wiedereinschalten an, meldet es sie neu; ist sie vorbei, kommt keine Entwarnung. Bisher blieb die Meldung aus, und nach Tagen kam noch ein „antwortet wieder“.
+- **Behoben – „Störung ist nicht mehr gemeldet“ ohne vorherige Meldung:** Bestand die Störung eines Wechselrichters schon beim ersten Lauf oder beim Einschalten der Meldung, kam bisher nur die Entwarnung. Jetzt wird sie einmal gemeldet, und die Entwarnung kommt nur nach einer Meldung.
+- **Behoben – Störung eines Wechselrichters nur angesagt oder nur an SignalBot:** War „Status und Fehlercode der Wechselrichter“ ausgeschaltet und auch die LoxBerry-Benachrichtigung für Störungen, fragte das Plugin den Status nicht ab. Eine eingeschaltete Ansage oder Meldung an SignalBot blieb deshalb still. Jetzt fragt es ihn auch dafür ab; über MQTT gehen die Werte weiterhin nur mit eingeschalteter Gruppe hinaus.
+- **Behoben – dieselbe Meldung bei jedem Lauf:** War die Speicherkarte voll oder nur lesbar, kam dieselbe Benachrichtigung bei jedem Lauf wieder. Jetzt kommt sie einmal, und auch die Ansagen und Meldungen an SignalBot laufen weiter.
+- Die Einstellung „Stand der Abrufe über ein Update behalten“ entfällt: Jede Aktualisierung behält den Stand inzwischen von selbst. Steht der Schalter noch in einer älteren Sicherungsdatei, nennt ihn das Zurückspielen als unbekannt und lässt ihn weg.
+- **Datamanager mit neuer Nummer:** Bekommt ein Datamanager eine andere Nummer, weil darüber eine Adresse entfernt oder eingefügt wurde, geht seine Meldung mit: Sie kommt nicht noch einmal, und eine noch wartende geht nicht verloren. Ein anderer Datamanager unter derselben Nummer beginnt von vorn.
+- **LoxBerry-Benachrichtigung geht nicht mehr verloren:** Nimmt der Webserver des LoxBerry sie gerade nicht an, etwa kurz nach einem Stromausfall, versucht es das Plugin später erneut. Sie zählt im LoxBerry jetzt als Meldung dieses Plugins; bisher zählte sie als Meldung des Systems. Danach richtet sich, ob der LoxBerry dazu eine E-Mail schickt.
 
 ## Neu in 0.9.14
 
